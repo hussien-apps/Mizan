@@ -59,6 +59,10 @@ a{color:var(--green)}
 .kpi.hero{background:linear-gradient(135deg,#0a3d2c,#0e8a63);color:#fff;border:0}
 .kpi.hero .label,.kpi.hero .hint{color:#cdeede}
 .pos{color:var(--green)} .neg{color:var(--red)}
+.kpi.hero .value.pos{color:#fff} .kpi.hero .value.neg{color:#ffb3a7}
+.dir-banner{grid-column:1/-1;border-radius:12px;padding:12px 14px;font-weight:800;font-size:16px;text-align:center}
+.dir-banner.pos{background:var(--green-soft);color:var(--green);border:2px solid var(--green)}
+.dir-banner.neg{background:var(--red-soft);color:var(--red);border:2px solid var(--red)}
 table{width:100%;border-collapse:collapse;font-size:14.5px}
 th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
 th{color:var(--muted);font-size:13px;font-weight:700;white-space:nowrap}
@@ -587,7 +591,7 @@ function recordSpecialIncomeReceipt(state,r,accountId,date,amountMinor){
 }
 function migrateState(state){
   if(!state||typeof state!=="object")return state;
-  for(const k of ["accounts","transactions","assets","installments","debts","budgets","goals","recurring","rates","categories","currencies"])
+  for(const k of ["accounts","transactions","assets","installments","debts","budgets","goals","recurring","rates","categories","currencies","currentAccounts"])
     if(!Array.isArray(state[k]))state[k]=[];
   for(const asset of state.assets){
     if(asset.method==="installments"&&!asset.paymentType)asset.paymentType="fixed";
@@ -661,6 +665,8 @@ function netWorthByCurrency(state){
     bucket(asset.currency).assets+=(asset.currentValueMinor!=null?asset.currentValueMinor:asset.purchasePriceMinor)||0;
     bucket(asset.currency).liabilities+=assetLiability(state,asset);
   }
+  for(const ca of (state.currentAccounts||[])){const bal=currentBalance(ca);
+    if(bal>0)bucket(ca.currency).receivables+=bal;else if(bal<0)bucket(ca.currency).liabilities+=-bal;}
   for(const debt of state.debts){
     const rem=debtRemaining(state,debt);
     if(debt.kind==="receivable")bucket(debt.currency).receivables+=rem;
@@ -703,7 +709,7 @@ function defaultState(){
     version:1,
     settings:{baseCurrency:"EGP",theme:"light",pinHash:null,pinSalt:null,lastBackupAt:null},
     currencies:[{code:"EGP",name:"جنيه مصري"},{code:"SAR",name:"ريال سعودي"}],
-    rates:[], accounts:[], transactions:[], assets:[], installments:[], debts:[],
+    rates:[], accounts:[], transactions:[], assets:[], installments:[], debts:[], currentAccounts:[],
     budgets:[], goals:[], recurring:[],
     categories:[
       cat("طعام ومطاعم","expense"),cat("منزل وفواتير","expense"),cat("مواصلات","expense"),
@@ -936,6 +942,7 @@ const VIEWS=[
   {id:"accounts",icon:"🏦",label:"الحسابات",sub:"بنكية ونقدية ومحافظ وادخار"},
   {id:"assets",icon:"🏠",label:"الأصول",sub:"ممتلكاتك وأقساطها ودفعاتها"},
   {id:"debts",icon:"🤝",label:"الديون",sub:"لك وعليك، بدفعات جزئية"},
+  {id:"current",icon:"🧾",label:"جارية",sub:"حسابات جارية مع الأشخاص وكشوفها"},
   {id:"settings",icon:"⚙️",label:"الإعدادات",sub:"العملات والنسخ الاحتياطي والأمان"}
 ];
 function renderNav(){
@@ -957,13 +964,16 @@ function render(){
   renderNav();
   const fn={dashboard:viewDashboard,accounts:viewAccounts,transactions:viewTransactions,
     assets:()=>viewAssets()+viewInstallments(),installments:()=>viewAssets()+viewInstallments(),debts:viewDebts,budgets:viewBudgets,
-    reports:viewReports,settings:viewSettings}[currentView];
+    reports:viewReports,settings:viewSettings,current:viewCurrent}[currentView];
   $("#view").innerHTML=fn();
   bindView();
 }
-function kpi(label,valueMinor,hint,hero,view){
+const balClass=v=>v>0?"pos":v<0?"neg":"";
+const dirBanner=(mine,text)=>({name:"dirBanner",label:"",type:"html",
+  value:'<div class="dir-banner '+(mine?"pos":"neg")+'">'+text+"</div>"});
+function kpi(label,valueMinor,hint,hero,view,cls){
   return '<div class="card kpi'+(hero?" hero":"")+'"'+(view?' data-goto="'+view+'" role="button" tabindex="0" style="cursor:pointer" title="اضغط للتفاصيل"':"")+'><div class="label">'+label+
-    '</div><div class="value">'+esc(fmtMoney(valueMinor,base()))+'</div><div class="hint">'+(hint||"")+"</div></div>";
+    '</div><div class="value '+(cls||"")+'">'+esc(fmtMoney(valueMinor,base()))+'</div><div class="hint">'+(hint||"")+"</div></div>";
 }
 function viewDashboard(){
   const net=totalInBase("net"),assetsT=totalInBase("assets"),accT=totalInBase("accounts"),
@@ -983,17 +993,17 @@ function viewDashboard(){
   const paidToday=convertMap(S,debtDailySummary(S,"day",today).paidOut,base(),null);
   let html='<div class="toolbar"><button class="btn" data-act="report-pdf">📄 تقرير PDF / مشاركة</button></div>'+
     '<div class="grid kpis">'+
-    kpi("صافي الثروة",net.total,"الأصول − الالتزامات",true,"reports")+
-    kpi("إجمالي الأموال (حسابات)",accT.total,S.accounts.length+" حساب",false,"accounts")+
-    kpi("إجمالي الأصول والممتلكات",assetsT.total,"",false,"assets")+
-    kpi("ديون لي عند الآخرين",recT.total,"",false,"debts")+
-    kpi("ديون عليّ للآخرين",payT.total,"دون التزامات الأصول",false,"debts")+
-    kpi("إجمالي الالتزامات",liaT.total,"أقساط ودفعات مرنة وديون عليك",false,"installments")+
-    kpi("إيرادات "+monthLabel(ym),flow.income,"اليوم: "+fmtMoney(todayFlow.income,base()),false,"transactions")+
-    kpi("مصروفات "+monthLabel(ym),flow.expense,"صافي الشهر: "+fmtMoney(flow.net,base())+" — اليوم: "+fmtMoney(todayFlow.expense,base()),false,"transactions")+
-    kpi("محصّل اليوم من الديون",collToday.total,"مسدد اليوم: "+fmtMoney(paidToday.total,base()),false,"debts")+
-    kpi("أقساط ثابتة خلال 30 يوماً",upcomingTotal,upcoming.length+" قسط بجدول")+
-    kpi("دفعات مرنة متبقية",flexibleTotal,flexibleAssets.length+" التزام بدون جدول — حسب المتوفر")+"</div>";
+    kpi("صافي الثروة",net.total,"الأصول − الالتزامات",true,"reports",balClass(net.total))+
+    kpi("إجمالي الأموال (حسابات)",accT.total,S.accounts.length+" حساب",false,"accounts",balClass(accT.total))+
+    kpi("إجمالي الأصول والممتلكات",assetsT.total,"",false,"assets",balClass(assetsT.total))+
+    kpi("ديون لي عند الآخرين (ليّا)",recT.total,"دائن — مستحق لي",false,"debts",recT.total>0?"pos":"")+
+    kpi("ديون عليّ للآخرين (له)",payT.total,"مدين — مستحق عليّ، دون التزامات الأصول",false,"debts",payT.total>0?"neg":"")+
+    kpi("إجمالي الالتزامات",liaT.total,"أقساط ودفعات مرنة وديون عليك",false,"installments",liaT.total>0?"neg":"")+
+    kpi("إيرادات "+monthLabel(ym),flow.income,"اليوم: "+fmtMoney(todayFlow.income,base()),false,"transactions",flow.income>0?"pos":"")+
+    kpi("مصروفات "+monthLabel(ym),flow.expense,"صافي الشهر: "+fmtMoney(flow.net,base())+" — اليوم: "+fmtMoney(todayFlow.expense,base()),false,"transactions",flow.expense>0?"neg":"")+
+    kpi("محصّل اليوم من الديون",collToday.total,"مسدد اليوم: "+fmtMoney(paidToday.total,base()),false,"debts",collToday.total>0?"pos":"")+
+    kpi("أقساط ثابتة خلال 30 يوماً",upcomingTotal,upcoming.length+" قسط بجدول",false,null,upcomingTotal>0?"neg":"")+
+    kpi("دفعات مرنة متبقية",flexibleTotal,flexibleAssets.length+" التزام بدون جدول — حسب المتوفر",false,null,flexibleTotal>0?"neg":"")+"</div>";
   html+=unconvertedNote(net.unconverted.concat(flow.unconverted));
   if(!S.accounts.length&&!S.assets.length&&!S.debts.length){
     html+='<div class="card" style="margin-top:16px"><div class="empty"><span class="big">⚖</span>'+
@@ -1024,9 +1034,9 @@ function viewDashboard(){
       (al.length?al.map(a=>'<div class="alert-item"><span>'+a.icon+"</span><span>"+a.text+"</span></div>").join("")
         :'<div class="empty">لا تنبيهات حالياً 🎉</div>')+"</div></div>";
   const nw=netWorthByCurrency(S);
-  const rows=Object.keys(nw).map(c=>"<tr><td><b>"+esc(c)+"</b></td><td>"+money(nw[c].accounts)+
-    "</td><td>"+money(nw[c].assets)+"</td><td>"+money(nw[c].receivables)+"</td><td>"+
-    money(nw[c].liabilities)+'</td><td><b>'+money(nw[c].net)+"</b></td></tr>").join("");
+  const rows=Object.keys(nw).map(c=>"<tr><td><b>"+esc(c)+"</b></td><td class=\""+balClass(nw[c].accounts)+"\">"+money(nw[c].accounts)+
+    "</td><td class=\""+balClass(nw[c].assets)+"\">"+money(nw[c].assets)+"</td><td class=\""+(nw[c].receivables>0?"pos":"")+"\">"+money(nw[c].receivables)+"</td><td class=\""+(nw[c].liabilities>0?"neg":"")+"\">"+
+    money(nw[c].liabilities)+'</td><td class="'+balClass(nw[c].net)+'"><b>'+money(nw[c].net)+"</b></td></tr>").join("");
   if(rows)html+='<div class="card" style="margin-top:16px"><h3>الثروة حسب العملة (دون تحويل)</h3>'+
     '<div style="overflow:auto"><table><tr><th>العملة</th><th>حسابات</th><th>أصول</th><th>مستحقات</th><th>التزامات</th><th>الصافي</th></tr>'+
     rows+"</table></div></div>";
@@ -1062,7 +1072,7 @@ function viewAccounts(){
       .sort((a,b)=>a.date<b.date?1:-1).slice(0,4);
     return '<div class="card"><div class="row-between"><h3 style="margin:0">'+esc(acc.name)+'</h3>'+
       '<span class="badge grey">'+esc(ACCOUNT_TYPES[acc.type]||acc.type)+"</span></div>"+
-      '<div class="kpi"><div class="value '+(bal<0?"neg":"")+'">'+esc(fmtMoney(bal,acc.currency))+"</div>"+
+      '<div class="kpi"><div class="value '+balClass(bal)+'">'+esc(fmtMoney(bal,acc.currency))+"</div>"+
       '<div class="hint">افتتاحي: '+esc(fmtMoney(acc.openingMinor,acc.currency))+
       (acc.notes?" — "+esc(acc.notes):"")+"</div></div>"+
       (recent.length?'<div style="margin-top:10px">'+recent.map(t=>
@@ -1308,8 +1318,8 @@ function viewDebts(){
   const per='<div class="seg" style="margin-bottom:12px">'+
     [["day","اليوم"],["week","الأسبوع"],["month","الشهر"],["year","السنة"]].map(x=>
       '<button data-debt-period="'+x[0]+'" class="'+(debtPeriod===x[0]?"active":"")+'">'+x[1]+"</button>").join("")+"</div>";
-  let html='<div class="toolbar"><button class="btn" data-act="add-debt" data-kind="receivable">＋ دين مستحق لي</button>'+
-    '<button class="btn ghost" data-act="add-debt" data-kind="payable">＋ دين عليّ</button></div>'+seg+per+
+  let html='<div class="toolbar"><button class="btn" data-act="add-debt" data-kind="receivable">＋ دين ليّا — مستحق لي</button>'+
+    '<button class="btn ghost" data-act="add-debt" data-kind="payable">＋ دين له — مستحق عليّ</button></div>'+seg+per+
     '<div class="card" style="margin-bottom:16px"><h3>متابعة الديون — '+
     (debtPeriod==="day"?"اليوم":debtPeriod==="week"?"آخر 7 أيام":debtPeriod==="month"?"هذا الشهر":"هذه السنة")+"</h3>"+
     '<div class="grid kpis">'+
@@ -1319,8 +1329,8 @@ function viewDebts(){
     '<div class="kpi"><div class="label">مستحق اليوم</div><div class="value">'+sum.dueToday.length+'</div></div>'+
     '<div class="kpi"><div class="label">متأخر</div><div class="value">'+sum.overdue.length+'</div></div>'+
     '<div class="kpi"><div class="label">قادم خلال 30 يوماً</div><div class="value">'+sum.upcoming.length+'</div></div>'+
-    '<div class="kpi"><div class="label">إجمالي لي</div><div class="value">'+esc(fmtMap(sum.receivables))+'</div></div>'+
-    '<div class="kpi"><div class="label">إجمالي عليّ</div><div class="value">'+esc(fmtMap(sum.payables))+'</div></div>'+
+    '<div class="kpi"><div class="label">إجمالي لي (ليّا — دائن)</div><div class="value '+(Object.values(sum.receivables).some(v=>v>0)?"pos":"")+'">'+esc(fmtMap(sum.receivables))+'</div></div>'+
+    '<div class="kpi"><div class="label">إجمالي عليّ (له — مدين)</div><div class="value '+(Object.values(sum.payables).some(v=>v>0)?"neg":"")+'">'+esc(fmtMap(sum.payables))+'</div></div>'+
     "</div>"+
     (sum.overdue.length?'<p class="neg small">🔴 متأخر: '+sum.overdue.map(d=>esc(d.person)+" ("+esc(fmtMoney(debtRemaining(S,d),d.currency))+" — "+esc(d.dueDate)+")").join("، ")+"</p>":"")+
     (sum.dueToday.length?'<p class="small">🟠 مستحق اليوم: '+sum.dueToday.map(d=>esc(d.person)+" ("+esc(fmtMoney(debtRemaining(S,d),d.currency))+")").join("، ")+"</p>":"")+
@@ -1338,10 +1348,10 @@ function viewDebts(){
       .sort((a,b)=>a.date<b.date?1:-1);
     return '<div class="card"><div class="row-between"><h3 style="margin:0">'+esc(d.person)+'</h3>'+
       '<span class="badge'+(d.kind==="payable"?" red":"")+'">'+
-      (d.kind==="receivable"?"مستحق لي":"مستحق عليّ")+'</span> '+
+      (d.kind==="receivable"?"ليّا — مستحق لي":"له — مستحق عليّ")+'</span> '+
       '<span class="badge'+(st.key==="overdue"?" red":st.key==="settled"?" grey":"")+'">'+st.label+"</span></div>"+
       (d.contact?'<div class="small muted">📞 '+esc(d.contact)+"</div>":"")+
-      '<div class="kpi"><div class="value">'+esc(fmtMoney(rem,d.currency))+"</div>"+
+      '<div class="kpi"><div class="value '+(rem>0?(d.kind==="receivable"?"pos":"neg"):"")+'">'+esc(fmtMoney(rem,d.currency))+"</div>"+
       '<div class="hint">المتبقي — الأصل '+esc(fmtMoney(d.principalMinor,d.currency))+
       " — المسدد "+esc(fmtMoney(paid,d.currency))+
       (d.date?" — أُنشئ "+esc(d.date):"")+(d.dueDate?" — استحقاق "+esc(d.dueDate):"")+"</div></div>"+
@@ -1375,7 +1385,7 @@ function dlgDebtStatement(debt){
     esc(debt.person)+(debt.contact?" — "+esc(debt.contact):"")+
     "<br>أصل الدين: <b>"+esc(fmtMoney(debt.principalMinor,debt.currency))+"</b>"+
     " — إجمالي المسدد: <b>"+esc(fmtMoney(debtPaid(S,debt.id),debt.currency))+"</b>"+
-    " — المتبقي: <b>"+esc(fmtMoney(debtRemaining(S,debt),debt.currency))+"</b>"+
+    " — المتبقي: <b class=\""+(debtRemaining(S,debt)>0?(debt.kind==="receivable"?"pos":"neg"):"")+"\">"+esc(fmtMoney(debtRemaining(S,debt),debt.currency))+"</b>"+
     " — الحالة: "+debtStatus(S,debt).label+"</p>"+
     (rows?'<div style="overflow:auto"><table><tr><th>التاريخ</th><th>الحركة</th><th>المبلغ</th><th>المتبقي بعدها</th></tr>'+rows+"</table></div>"
       :'<div class="empty">لا دفعات مسجلة بعد.</div>');
@@ -2265,7 +2275,10 @@ function dlgAccount(acc){
 function dlgTransaction(kind,tx){
   if(!needAccounts())return;
   const cats=S.categories.filter(c=>c.type===kind);
-  openModal(tx?"تعديل عملية":kind==="income"?"دخل جديد":"مصروف جديد",[
+  openModal(tx?"تعديل عملية":kind==="income"?"دخل جديد — ليّا":"مصروف جديد — له",[
+    dirBanner(kind==="income",kind==="income"
+      ?"🟢 ليّا — مبلغ داخل لي (دائن)"
+      :"🔴 له — مبلغ خارج مني (مدين)"),
     {name:"amount",label:"المبلغ",type:"number",step:"0.01",min:"0",required:true,value:tx?toMajor(tx.amountMinor):""},
     {name:"date",label:"التاريخ",type:"date",required:true,value:tx?tx.date:todayISO()},
     {name:"accountId",label:"الحساب",type:"select",required:true,value:tx?tx.accountId:"",
@@ -2688,7 +2701,10 @@ function dlgConvertFixed(asset){
   },"تحويل إلى أقساط ثابتة");
 }
 function dlgDebt(kind,debt){
-  openModal(debt?"تعديل دين":kind==="receivable"?"دين مستحق لي":"دين مستحق عليّ",[
+  openModal(debt?"تعديل دين":kind==="receivable"?"دين ليّا — مستحق لي":"دين له — مستحق عليّ",[
+    dirBanner(kind==="receivable",kind==="receivable"
+      ?"🟢 ليّا — هذا المبلغ مستحق لي عند الشخص (أنا الدائن)"
+      :"🔴 له — هذا المبلغ مستحق عليّ للشخص (أنا المدين)"),
     {name:"person",label:kind==="receivable"?"اسم المدين":"اسم الدائن",required:true,value:debt?debt.person:""},
     {name:"contact",label:"رقم التواصل (اختياري)",value:debt?(debt.contact||""):""},
     {name:"principal",label:"قيمة الدين",type:"number",step:"0.01",min:"0",required:true,
@@ -2747,6 +2763,9 @@ function dlgPayDebt(debt,tx){
   if(!needAccounts())return;
   const rem=debtRemaining(S,debt)+(tx?(tx.amountMinor||0):0);
   openModal((tx?"تعديل دفعة — ":"")+(debt.kind==="receivable"?"تحصيل من ":"سداد لـ")+debt.person,[
+    dirBanner(debt.kind==="receivable",debt.kind==="receivable"
+      ?"🟢 ليّا — تحصيل مبلغ مستحق لي من "+esc(debt.person)
+      :"🔴 له — سداد مبلغ مستحق عليّ لـ"+esc(debt.person)),
     {name:"amount",label:"المبلغ",type:"number",step:"0.01",min:"0",required:true,
       value:tx?toMajor(tx.amountMinor):toMajor(debtRemaining(S,debt)),
       hint:"الحد الأقصى الآن: "+fmtMoney(rem,debt.currency)},
@@ -2858,8 +2877,8 @@ function dlgQuickAdd(){
       {value:"expense",label:"🧾 مصروف"},{value:"income",label:"💰 دخل"},
       {value:"transfer",label:"⇄ تحويل"},{value:"account",label:"🏦 حساب"},
       {value:"asset",label:"🏠 أصل / عقار"},
-      {value:"receivable",label:"🤝 دين مستحق لي"},
-      {value:"payable",label:"🤝 دين عليّ"}]}
+      {value:"receivable",label:"🟢 دين ليّا — مستحق لي"},
+      {value:"payable",label:"🔴 دين له — مستحق عليّ"}]}
   ],data=>{
     setTimeout(()=>{
       if(data.what==="expense")dlgTransaction("expense");
@@ -3006,6 +3025,7 @@ function validateBackup(obj){
 }
 async function importBackup(file,replace){
   const obj=JSON.parse(await file.text());
+  if(obj&&obj.kind==="current-ledger-backup")return importCurrentLedgerFile(file);
   const st=migrateState(validateBackup(obj));
   if(replace){
     if(!window.confirm("استعادة كاملة: سيُستبدل كل الحالي بمحتوى النسخة. متابعة؟"))return;
@@ -3017,7 +3037,7 @@ async function importBackup(file,replace){
     await save();render();toast("تمت الاستعادة الكاملة");return;
   }
   let added=0,skipped=0;
-  for(const k of ["currencies","categories","accounts","transactions","assets","installments","debts","budgets","goals","recurring","rates"]){
+  for(const k of ["currencies","categories","accounts","transactions","assets","installments","debts","budgets","goals","recurring","rates","currentAccounts"]){
     if(!Array.isArray(st[k]))continue;
     const keyOf=item=>item.id||(item.code?("code:"+item.code):(item.from+"->"+item.to));
     const existing=new Set((S[k]||[]).map(keyOf));
@@ -3041,6 +3061,7 @@ $("#filePicker").addEventListener("change",async e=>{
     if(fileMode==="csv")await importTxCSV(file);
     else if(fileMode==="backup-merge")await importBackup(file,false);
     else if(fileMode==="backup-replace")await importBackup(file,true);
+    else if(fileMode==="current-ledger")await importCurrentLedgerFile(file);
   }catch(err){toast(err.message||String(err),true)}
 });
 /* ---------- Cloud backup (Supabase, optional) ----------
@@ -3471,7 +3492,132 @@ function showPinUnavailableWarning(){
   document.body.appendChild(d);
 }
 /* ---------- action binding ---------- */
+
+/* ---------- current accounts (جارية) ---------- */
+function currentBalance(ca){return (ca.openingMinor||0)+(ca.movements||[]).reduce((sum,m)=>sum+(m.kind==="debit"?m.amountMinor:-m.amountMinor),0)}
+/* Import a current-ledger backup exported by the phone version:
+   {app:"MIZAN",kind:"current-ledger-backup",book:{version:1,accounts:[...],types:[...]}}
+   Amounts are minor units. Source convention: debit (supply) = owed to me,
+   credit (received / owed to him) = owed by me, and a positive source opening
+   is owed to him, so it maps to a negative openingMinor here. Latest revision
+   of each move governs; re-import dedupes by account id + move id. */
+function importCurrentLedger(state,data){
+  if(!data||data.app!=="MIZAN"||data.kind!=="current-ledger-backup"||!data.book||!Array.isArray(data.book.accounts))
+    throw new Error("ملف حسابات جارية غير صالح");
+  if(!Array.isArray(state.currentAccounts))state.currentAccounts=[];
+  const summary={accountsAdded:0,accountsMerged:0,movesAdded:0,movesSkipped:0,balances:[]};
+  for(const src of data.book.accounts){
+    if(!src||!src.id||!src.name)continue;
+    let ca=state.currentAccounts.find(x=>x.id===src.id);
+    if(!ca){
+      ca={id:src.id,name:src.name,currency:src.currency||"SAR",phone:src.phone||"",
+        description:src.description||"",opened:src.opened||"",createdAt:src.createdAt||"",
+        openingMinor:-(Number(src.opening)||0),sourceOpeningMinor:Number(src.opening)||0,
+        next:src.next||1,movements:[]};
+      state.currentAccounts.push(ca);summary.accountsAdded++;
+    }else summary.accountsMerged++;
+    const seen=new Set((ca.movements||[]).map(m=>m.id));
+    for(const mv of (src.moves||[])){
+      if(!mv||!mv.id||seen.has(mv.id)){summary.movesSkipped++;continue}
+      const rev=(mv.revisions||[])[(mv.revisions||[]).length-1];
+      if(!rev||!(Number(rev.amount)>0)){summary.movesSkipped++;continue}
+      ca.movements.push({id:mv.id,number:mv.number,kind:rev.side==="credit"?"credit":"debit",
+        typeId:rev.typeId||"",type:rev.label||"",label:rev.label||"",group:rev.group||"",
+        date:rev.date||"",amountMinor:Math.round(Number(rev.amount)),
+        description:rev.description||"",ref:rev.ref||"",notes:rev.notes||"",
+        at:rev.at||"",reason:rev.reason||"",attachments:rev.attachments||[],
+        revisions:mv.revisions});
+      seen.add(mv.id);summary.movesAdded++;
+    }
+    ca.movements.sort((a,b)=>(a.date<b.date?-1:a.date>b.date?1:(a.number||0)-(b.number||0)));
+    if(src.next)ca.next=Math.max(ca.next||1,src.next);
+    summary.balances.push({id:ca.id,name:ca.name,currency:ca.currency,balanceMinor:currentBalance(ca)});
+  }
+  return summary;
+}
+async function importCurrentLedgerFile(file){
+  const data=JSON.parse(await file.text());
+  const r=importCurrentLedger(S,data);
+  await save();render();
+  toast("استيراد الحسابات الجارية: "+r.accountsAdded+" حساب جديد، "+r.accountsMerged+" مدمج، "+r.movesAdded+" حركة أُضيفت، "+r.movesSkipped+" مكررة تُخطيت");
+  return r;
+}
+function viewCurrent(){
+  let html='<div class="toolbar"><button class="btn" data-act="add-current">＋ حساب جارٍ جديد</button>'+
+    '<button class="btn ghost" data-act="import-current-ledger">⬆ استيراد حسابات جارية JSON</button>'+
+    '<input id="globalSearch" type="search" placeholder="🔎 بحث شامل: شخص، حركة، أصل، حساب…" style="flex:1;min-width:180px;padding:10px;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text)"></div><div id="searchResults"></div>';
+  if(!S.currentAccounts.length)html+='<div class="card">لا توجد حسابات جارية بعد. أضف حسابًا لشخص وسجّل التوريدات والاستلامات، وسيظهر كشف حساب بنكي بالرصيد بعد كل حركة.</div>';
+  for(const ca of S.currentAccounts){
+    const bal=currentBalance(ca),cls=bal>0?"pos":bal<0?"neg":"",nature=bal>0?"مستحق لي":bal<0?"مستحق عليّ":"متعادل";
+    html+='<div class="card"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b>'+esc(ca.name)+'</b>'+
+      '<span class="value '+cls+'" style="font-size:20px;font-weight:800">'+esc(fmtMoney(Math.abs(bal),ca.currency))+' '+nature+'</span></div>'+
+      '<div class="hint">عملة الحساب: '+esc(ca.currency)+' · '+(ca.movements||[]).length+' حركة · افتتاحي '+esc(fmtMoney(Math.abs(ca.openingMinor||0),ca.currency))+' '+((ca.openingMinor||0)>0?"مستحق لي":(ca.openingMinor||0)<0?"مستحق عليّ":"متعادل")+'</div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
+      '<button class="btn small" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="debit">＋ ليّا — توريد/مستحق لي</button>'+
+      '<button class="btn small ghost" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="credit">＋ له — استلام/مستحق عليّ</button>'+
+      '<button class="btn small ghost" data-act="current-statement" data-id="'+ca.id+'">🧾 كشف حساب PDF</button>'+
+      '<button class="btn small ghost" data-act="del-current" data-id="'+ca.id+'">حذف الحساب</button></div>';
+    if((ca.movements||[]).length){
+      let run=ca.openingMinor||0;
+      html+='<div style="overflow:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th>الرقم</th><th>التاريخ</th><th>نوع الحركة</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th><th>طبيعته</th></tr></thead><tbody>';
+      ca.movements.forEach((m,i)=>{run+=m.kind==="debit"?m.amountMinor:-m.amountMinor;
+        html+='<tr style="border-top:1px solid var(--border)"><td>#'+(i+1)+'</td><td>'+esc(m.date)+'</td><td>'+esc(m.type||"")+'</td><td>'+esc(m.description||"")+'</td><td>'+(m.kind==="debit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td>'+(m.kind==="credit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td class="'+(run>0?"pos":run<0?"neg":"")+'"><b>'+esc(fmtMoney(Math.abs(run),ca.currency))+'</b></td><td>'+(run>0?"مستحق لي":run<0?"مستحق عليّ":"متعادل")+'</td></tr>'});
+      html+='</tbody></table></div>';
+    }
+    html+='</div>';
+  }
+  return html;
+}
+function dlgCurrent(){
+  openModal("حساب جارٍ جديد",[
+    {name:"name",label:"اسم الشخص",type:"text",required:true},
+    {name:"currency",label:"العملة",type:"select",options:S.currencies.map(c=>({value:c.code,label:c.code}))},
+    {name:"opening",label:"الرصيد الافتتاحي (موجب = مستحق لي، سالب = مستحق عليّ)",type:"number",step:"0.01",value:"0"},
+    {name:"phone",label:"رقم التواصل (اختياري)",type:"text"}
+  ],async v=>{S.currentAccounts.push({id:uid(),name:v.name,currency:v.currency,phone:v.phone||"",openingMinor:Math.round((Number(v.opening)||0)*100),movements:[],createdAt:todayISO()});await save();render()});
+}
+function dlgCurrentMovement(ca,kind){
+  const mine=kind==="debit";
+  openModal(mine?"تسجيل حركة — ليّا":"تسجيل حركة — له",[
+    dirBanner(mine,mine?"🟢 ليّا — هذا المبلغ مستحق لي عند الشخص (أنا الدائن)":"🔴 له — هذا المبلغ مستحق عليّ للشخص (أنا المدين)"),
+    {name:"type",label:"نوع الحركة",type:"select",options:(mine?["توريد أصناف أو بضائع","مبلغ أعطيته","دفع نيابة عنه","إضافة مالية"]:["استلام نقدي","تحصيل","تسوية حساب","خصم"]).map(x=>({value:x,label:x}))},
+    {name:"description",label:"البيان والتفاصيل",type:"text",required:true},
+    {name:"amount",label:"المبلغ ("+ca.currency+")",type:"number",step:"0.01",min:"0.01",required:true},
+    {name:"date",label:"تاريخ الحركة",type:"date",value:todayISO()}
+  ],async v=>{ca.movements.push({id:uid(),kind,type:v.type,description:v.description,amountMinor:Math.round(Number(v.amount)*100),date:v.date||todayISO(),createdAt:new Date().toISOString()});
+    ca.movements.sort((a,b)=>a.date<b.date?-1:1);await save();render()});
+}
+const AR_WORDS=["صفر","واحد","اثنان","ثلاثة","أربعة","خمسة","ستة","سبعة","ثمانية","تسعة","عشرة"];
+function amountWords(minor,currency){const n=Math.round(Math.abs(minor)/100);
+  return (n<=10?AR_WORDS[n]:n.toLocaleString("en-US"))+" "+(currency==="SAR"?"ريال سعودي":currency==="EGP"?"جنيه مصري":currency)+" فقط لا غير"}
+function currentStatement(ca){
+  const bal=currentBalance(ca);
+  const debit=ca.movements.filter(m=>m.kind==="debit").reduce((s,m)=>s+m.amountMinor,0);
+  const credit=ca.movements.filter(m=>m.kind==="credit").reduce((s,m)=>s+m.amountMinor,0);
+  let run=ca.openingMinor||0;
+  const rows=ca.movements.map((m,i)=>{run+=m.kind==="debit"?m.amountMinor:-m.amountMinor;
+    return '<tr><td>#'+(i+1)+'</td><td>'+esc(m.date)+'</td><td>'+esc(m.type)+'</td><td>'+esc(m.description)+'</td><td>'+(m.kind==="debit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td>'+(m.kind==="credit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td><b>'+esc(fmtMoney(Math.abs(run),ca.currency))+'</b></td><td>'+(run>0?"مستحق لي":run<0?"مستحق عليّ":"متعادل")+'</td></tr>'}).join("");
+  const html='<div dir="rtl" style="font-family:inherit;color:#123"><h2>ميزان | MIZAN — كشف الحساب الجاري</h2>'+
+    '<p>صاحب الحساب: <b>'+esc(ca.name)+'</b> · الفترة: من البداية إلى آخر حركة · العملة: '+esc(ca.currency)+' · الإصدار: '+new Date().toLocaleString("ar-EG")+'</p>'+
+    '<div style="background:#0b5d3b;color:#fff;border-radius:14px;padding:18px"><div>الرصيد الختامي — '+(bal>0?"مستحق لي":bal<0?"مستحق عليّ":"متعادل")+'</div><div style="font-size:30px;font-weight:800">'+esc(fmtMoney(Math.abs(bal),ca.currency))+'</div><div>'+esc(amountWords(bal,ca.currency))+'</div></div>'+
+    '<p>الافتتاحي '+esc(fmtMoney(ca.openingMinor||0,ca.currency))+' + التوريدات '+esc(fmtMoney(debit,ca.currency))+' − المستلمة '+esc(fmtMoney(credit,ca.currency))+' = الختامي '+esc(fmtMoney(Math.abs(bal),ca.currency))+' '+(bal>0?"مستحق لي":bal<0?"مستحق عليّ":"متعادل")+'</p>'+
+    '<table style="width:100%;border-collapse:collapse" border="1" cellpadding="6"><thead><tr><th>الرقم</th><th>التاريخ</th><th>نوع الحركة</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th><th>طبيعته</th></tr></thead><tbody>'+rows+
+    '<tr><td colspan="4"><b>الإجماليات</b></td><td><b>'+esc(fmtMoney(debit,ca.currency))+'</b></td><td><b>'+esc(fmtMoney(credit,ca.currency))+'</b></td><td colspan="2"><b>'+esc(fmtMoney(Math.abs(bal),ca.currency))+'</b></td></tr></tbody></table>'+
+    '<p>ملاحظات: …………………………</p><div style="display:flex;gap:40px"><div>مصادقة الرصيد — الطرف الأول<br>الاسم/التوقيع/التاريخ: ……………</div><div>الطرف الثاني<br>الاسم/التوقيع/التاريخ: ……………</div></div>'+
+    '<p>صادر إلكترونياً من نظام ميزان · صفحة 1 من 1</p></div>';
+  const w=window.open("","_blank");w.document.write('<html dir="rtl"><head><title>كشف حساب '+esc(ca.name)+'</title></head><body>'+html+'<script>window.print()<\/script></body></html>');w.document.close();
+}
+
 function bindView(){
+  const gs=$("#globalSearch");
+  if(gs)gs.oninput=()=>{const q=gs.value.trim();const box=$("#searchResults");if(!q){box.innerHTML="";return}
+    const hit=x=>JSON.stringify(x).includes(q);const out=[];
+    S.currentAccounts.filter(hit).forEach(c=>out.push("🧾 حساب جارٍ: "+esc(c.name)+" — "+esc(fmtMoney(Math.abs(currentBalance(c)),c.currency))));
+    S.debts.filter(hit).forEach(d=>out.push("🤝 دين: "+esc(d.person||d.name||"")));
+    S.assets.filter(hit).forEach(a=>out.push("🏠 أصل: "+esc(a.name||"")));
+    S.accounts.filter(hit).forEach(a=>out.push("🏦 حساب: "+esc(a.name||"")));
+    S.transactions.filter(hit).slice(0,20).forEach(t=>out.push("💸 حركة: "+esc(t.description||t.type||"")+" "+esc(t.date||"")));
+    box.innerHTML='<div class="card">'+(out.length?out.join("<br>"):"لا نتائج")+'</div>'};
   document.querySelectorAll("[data-asset-filter]").forEach(b=>b.onclick=()=>{assetFilter=b.dataset.assetFilter;render()});
   document.querySelectorAll("[data-debt-filter]").forEach(b=>b.onclick=()=>{debtFilter=b.dataset.debtFilter;render()});
   document.querySelectorAll("[data-debt-period]").forEach(b=>b.onclick=()=>{debtPeriod=b.dataset.debtPeriod;render()});
@@ -3499,6 +3645,11 @@ async function handleAction(act,id,btn){
   const remove=(arr,predicate,msg)=>confirmDo(msg,async()=>{
     S[arr]=S[arr].filter(x=>!predicate(x));await save();render();toast("تم الحذف")});
   switch(act){
+    case "add-current":return dlgCurrent();
+    case "import-current-ledger":return pickFile("current-ledger",".json,application/json");
+    case "add-current-mv":return dlgCurrentMovement(S.currentAccounts.find(x=>x.id===id),btn.dataset.kind);
+    case "current-statement":return currentStatement(S.currentAccounts.find(x=>x.id===id));
+    case "del-current":return remove("currentAccounts",a=>a.id===id,"حذف هذا الحساب الجاري وكل حركاته؟");
     case "add-account":return dlgAccount();
     case "edit-account":return dlgAccount(accById(id));
     case "del-account":return remove("accounts",a=>a.id===id,
