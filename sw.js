@@ -1,7 +1,9 @@
-/* MIZAN service worker — v18 (simplified, anti-stuck)
+/* MIZAN service worker — v27 (simplified, anti-stuck)
    Network-first without timeouts or preload races; cached shell only
-   as offline fallback. No forced reloads. Data (IndexedDB) untouched. */
-const CACHE = "mizan-v26";
+   as offline fallback. No forced reloads: the page shows an update
+   banner on controllerchange and reloads only on the user's tap.
+   Data (IndexedDB) untouched. */
+const CACHE = "mizan-v27";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)
