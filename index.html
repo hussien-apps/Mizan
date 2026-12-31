@@ -702,7 +702,7 @@ function duplicateKey(tx){
 
 /* ---------- 2) Data layer: IndexedDB (database "mizan-db") ---------- */
 const DB_NAME="mizan-db", STORE="kv", STATE_KEY="state-v1";
-let db=null, S=null, currentView="dashboard", txFilter={q:"",type:"",month:""}, assetFilter="all", debtFilter="all", debtSearch="", debtPeriod="day", reportFrom="", reportTo="";
+let db=null, S=null, currentView="dashboard", currentAccountId=null, txFilter={q:"",type:"",month:""}, assetFilter="all", debtFilter="all", debtSearch="", debtPeriod="day", reportFrom="", reportTo="";
 function defaultState(){
   const cat=(name,type)=>({id:uid()+name,name,type});
   return {
@@ -951,7 +951,7 @@ function renderNav(){
   $("#sideNav").innerHTML=html;
   $("#bottomNav").innerHTML=VIEWS.map(v=>'<button class="'+(currentView===v.id?"active":"")+
     '" data-view="'+v.id+'"><span class="ic">'+v.icon+"</span>"+v.label+"</button>").join("");
-  document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{currentView=b.dataset.view;render()});
+  document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{currentView=b.dataset.view;if(currentView==="current")currentAccountId=null;render()});
   let v=VIEWS.find(x=>x.id===currentView);if(!v){currentView="dashboard";v=VIEWS[0]}
   $("#viewTitle").textContent=v.label;$("#viewSub").textContent=v.sub;
   const sel=$("#baseCurrencySel");
@@ -3495,6 +3495,46 @@ function showPinUnavailableWarning(){
 
 /* ---------- current accounts (جارية) ---------- */
 function currentBalance(ca){return (ca.openingMinor||0)+(ca.movements||[]).reduce((sum,m)=>sum+(m.kind==="debit"?m.amountMinor:-m.amountMinor),0)}
+function currentNature(bal){return bal>0?"مستحق لي":bal<0?"مستحق عليّ":"متعادل"}
+function currentDeleteMessage(ca){
+  const bal=currentBalance(ca);
+  return "حذف حساب «"+ca.name+"» نهائياً؟\nالرصيد الحالي: "+fmtMoney(Math.abs(bal),ca.currency)+" "+currentNature(bal)+
+    "\nعدد الحركات: "+(ca.movements||[]).length+
+    "\nسيُحذف الحساب وكل حركاته وسيتحدث صافي الثروة. لا يمكن التراجع عن الحذف — يُفضّل أخذ نسخة احتياطية أولاً.";
+}
+function deleteCurrentAccount(state,id){
+  if(!state||!Array.isArray(state.currentAccounts))return null;
+  const i=state.currentAccounts.findIndex(x=>x.id===id);
+  if(i<0)return null;
+  const ca=state.currentAccounts[i];
+  const removed={id:ca.id,name:ca.name,currency:ca.currency,balanceMinor:currentBalance(ca),moves:(ca.movements||[]).length};
+  state.currentAccounts.splice(i,1);
+  return removed;
+}
+function backToCurrentList(){currentAccountId=null;currentView="current";render()}
+function currentMovementsTable(ca){
+  if(!(ca.movements||[]).length)return '<div class="hint" style="margin-top:12px">لا توجد حركات بعد في هذا الحساب.</div>';
+  let run=ca.openingMinor||0;
+  let html='<div style="overflow:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th>الرقم</th><th>التاريخ</th><th>نوع الحركة</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th><th>طبيعته</th></tr></thead><tbody>';
+  ca.movements.forEach((m,i)=>{run+=m.kind==="debit"?m.amountMinor:-m.amountMinor;
+    html+='<tr style="border-top:1px solid var(--border)"><td>#'+(m.number||i+1)+'</td><td>'+esc(m.date)+'</td><td>'+esc(m.type||m.label||"")+'</td><td>'+esc(m.description||"")+'</td><td>'+(m.kind==="debit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td>'+(m.kind==="credit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td class="'+(run>0?"pos":run<0?"neg":"")+'"><b>'+esc(fmtMoney(Math.abs(run),ca.currency))+'</b></td><td>'+currentNature(run)+'</td></tr>'});
+  return html+'</tbody></table></div>';
+}
+function currentAccountActions(ca){
+  return '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
+    '<button class="btn small" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="debit">＋ ليّا — توريد/مستحق لي</button>'+
+    '<button class="btn small ghost" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="credit">＋ له — استلام/مستحق عليّ</button>'+
+    '<button class="btn small ghost" data-act="current-statement" data-id="'+ca.id+'">🧾 كشف حساب PDF</button>'+
+    '<button class="btn small danger" data-act="del-current" data-id="'+ca.id+'">🗑 حذف الحساب</button></div>';
+}
+function viewCurrentDetail(ca){
+  const bal=currentBalance(ca),cls=bal>0?"pos":bal<0?"neg":"";
+  return '<div class="toolbar" style="justify-content:flex-start"><button class="btn ghost" data-act="back-current">→ رجوع إلى الحسابات الجارية</button></div>'+
+    '<div class="card"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b style="font-size:20px">'+esc(ca.name)+'</b>'+
+    '<span class="value '+cls+'" style="font-size:22px;font-weight:800">'+esc(fmtMoney(Math.abs(bal),ca.currency))+' '+currentNature(bal)+'</span></div>'+
+    '<div class="hint">عملة الحساب: '+esc(ca.currency)+' · '+(ca.movements||[]).length+' حركة · افتتاحي '+esc(fmtMoney(Math.abs(ca.openingMinor||0),ca.currency))+' '+currentNature(ca.openingMinor||0)+'</div>'+
+    currentAccountActions(ca)+currentMovementsTable(ca)+'</div>';
+}
 /* Import a current-ledger backup exported by the phone version:
    {app:"MIZAN",kind:"current-ledger-backup",book:{version:1,accounts:[...],types:[...]}}
    Amounts are minor units. Source convention: debit (supply) = owed to me,
@@ -3543,6 +3583,11 @@ async function importCurrentLedgerFile(file){
   return r;
 }
 function viewCurrent(){
+  if(currentAccountId){
+    const ca=S.currentAccounts.find(x=>x.id===currentAccountId);
+    if(ca)return viewCurrentDetail(ca);
+    currentAccountId=null;
+  }
   let html='<div class="toolbar"><button class="btn" data-act="add-current">＋ حساب جارٍ جديد</button>'+
     '<button class="btn ghost" data-act="import-current-ledger">⬆ استيراد حسابات جارية JSON</button>'+
     '<input id="globalSearch" type="search" placeholder="🔎 بحث شامل: شخص، حركة، أصل، حساب…" style="flex:1;min-width:180px;padding:10px;border-radius:12px;border:1px solid var(--border);background:var(--surface);color:var(--text)"></div><div id="searchResults"></div>';
@@ -3552,18 +3597,9 @@ function viewCurrent(){
     html+='<div class="card"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><b>'+esc(ca.name)+'</b>'+
       '<span class="value '+cls+'" style="font-size:20px;font-weight:800">'+esc(fmtMoney(Math.abs(bal),ca.currency))+' '+nature+'</span></div>'+
       '<div class="hint">عملة الحساب: '+esc(ca.currency)+' · '+(ca.movements||[]).length+' حركة · افتتاحي '+esc(fmtMoney(Math.abs(ca.openingMinor||0),ca.currency))+' '+((ca.openingMinor||0)>0?"مستحق لي":(ca.openingMinor||0)<0?"مستحق عليّ":"متعادل")+'</div>'+
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+
-      '<button class="btn small" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="debit">＋ ليّا — توريد/مستحق لي</button>'+
-      '<button class="btn small ghost" data-act="add-current-mv" data-id="'+ca.id+'" data-kind="credit">＋ له — استلام/مستحق عليّ</button>'+
-      '<button class="btn small ghost" data-act="current-statement" data-id="'+ca.id+'">🧾 كشف حساب PDF</button>'+
-      '<button class="btn small ghost" data-act="del-current" data-id="'+ca.id+'">حذف الحساب</button></div>';
-    if((ca.movements||[]).length){
-      let run=ca.openingMinor||0;
-      html+='<div style="overflow:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr><th>الرقم</th><th>التاريخ</th><th>نوع الحركة</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th><th>طبيعته</th></tr></thead><tbody>';
-      ca.movements.forEach((m,i)=>{run+=m.kind==="debit"?m.amountMinor:-m.amountMinor;
-        html+='<tr style="border-top:1px solid var(--border)"><td>#'+(i+1)+'</td><td>'+esc(m.date)+'</td><td>'+esc(m.type||"")+'</td><td>'+esc(m.description||"")+'</td><td>'+(m.kind==="debit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td>'+(m.kind==="credit"?esc(fmtMoney(m.amountMinor,ca.currency)):"—")+'</td><td class="'+(run>0?"pos":run<0?"neg":"")+'"><b>'+esc(fmtMoney(Math.abs(run),ca.currency))+'</b></td><td>'+(run>0?"مستحق لي":run<0?"مستحق عليّ":"متعادل")+'</td></tr>'});
-      html+='</tbody></table></div>';
-    }
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn small ghost" data-act="open-current" data-id="'+ca.id+'">فتح الحساب</button></div>'+
+      currentAccountActions(ca);
+    html+=currentMovementsTable(ca);
     html+='</div>';
   }
   return html;
@@ -3649,7 +3685,13 @@ async function handleAction(act,id,btn){
     case "import-current-ledger":return pickFile("current-ledger",".json,application/json");
     case "add-current-mv":return dlgCurrentMovement(S.currentAccounts.find(x=>x.id===id),btn.dataset.kind);
     case "current-statement":return currentStatement(S.currentAccounts.find(x=>x.id===id));
-    case "del-current":return remove("currentAccounts",a=>a.id===id,"حذف هذا الحساب الجاري وكل حركاته؟");
+    case "open-current":currentAccountId=id;render();return;
+    case "back-current":return backToCurrentList();
+    case "del-current":{const ca=S.currentAccounts.find(x=>x.id===id);if(!ca)return;
+      return confirmDo(currentDeleteMessage(ca),async()=>{
+        const removed=deleteCurrentAccount(S,id);
+        if(currentAccountId===id)currentAccountId=null;
+        await save();render();toast(removed?"تم حذف حساب «"+removed.name+"» وكل حركاته":"تم الحذف")});}
     case "add-account":return dlgAccount();
     case "edit-account":return dlgAccount(accById(id));
     case "del-account":return remove("accounts",a=>a.id===id,
